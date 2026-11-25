@@ -362,11 +362,12 @@ window-rule {
     // - host Firefox (app-id is "firefox")
     // - Flatpak Firefox (app-id is "org.mozilla.firefox")
     match app-id=r#"firefox$"# title="^Picture-in-Picture$"
+    match app-id=r#"firefox$"# title="^Extension"
     match app-id=r#"[Pp]inentry"#
     open-floating true
 }
 
-// The terminals of the power menu (impala, bluetui, wiremix, mmtui, chroncal, btm, systemctl-tui), of Mod+Shift+Return
+// The terminals of the power menu (impala, bluetui, wiremix, mmtui, chroncal, btm, systemctl-tui, iamb), of Mod+Shift+Return
 // and of the file chooser portal (~/.config/xdg-desktop-portal-termfilechooser/config).
 window-rule {
     match app-id="^floating-tui$"

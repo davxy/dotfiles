@@ -26,7 +26,7 @@ export STUB_PROFILES=$work_dir/profiles
 export STUB_MAKO_MODES=$work_dir/mako-modes
 export STUB_RFKILL=$work_dir/rfkill
 
-for command in systemctl niri alacritty notify-send pkill; do
+for command in systemctl niri alacritty qutebrowser notify-send pkill; do
     cat > "$work_dir/bin/$command" <<'STUB'
 #!/bin/bash
 echo "${0##*/}${*:+ $*}" >> "$STUB_CALLS"
@@ -62,8 +62,8 @@ echo "socat $(cat)" >> "$STUB_CALLS"
 STUB
 
 # Call N of fuzzel answers line N of the answers file. An empty or missing line is Escape.
-# Like fuzzel, the stub prints the whole listed line (icon and name) that the answer
-# names, or the typed text when no line has that name.
+# Like fuzzel, the stub prints the whole listed line (icon, name and application) that
+# the answer names, or the typed text when no line has that name.
 cat > "$work_dir/bin/fuzzel" <<'STUB'
 #!/bin/bash
 echo "fuzzel $*" >> "$STUB_CALLS"
@@ -71,7 +71,7 @@ call=$(grep -c '^fuzzel ' "$STUB_CALLS")
 cat > "$STUB_FUZZEL_INPUT-$call"
 answer=$(sed -n "${call}p" "$STUB_ANSWERS")
 [[ -n $answer ]] || exit 2
-grep -m 1 -x -e "$answer" -e ".* $answer" "$STUB_FUZZEL_INPUT-$call" || echo "$answer"
+grep -m 1 -x -e "$answer" -e ".* $answer" -e ".* $answer (.*)" "$STUB_FUZZEL_INPUT-$call" || echo "$answer"
 STUB
 
 cat > "$work_dir/bin/powerprofilesctl" <<'STUB'
@@ -173,17 +173,21 @@ assert_eq() {
 }
 
 # The list is the only way to reach an item. An icon of the Nerd Font (the monospace
-# font) shows the action of each item. The other tests show that the actions and the
-# confirmation prompt use the name without the icon.
-settings_items="󰂯 bluetooth
-󰖩 wifi
-󰕾 audio
-󰋊 disks
+# font) shows the action of each item. The application name in brackets tells the user
+# which program opens, and fuzzel finds the item also by that name. The other tests show
+# that the actions and the confirmation prompt use the name without the icon and the
+# application.
+settings_items="󰂯 bluetooth (bluetui)
+󰖩 wifi (impala)
+󰕾 audio (wiremix)
+󰋊 disks (mmtui)
 󰓅 power-profile
 󰂛 do-not-disturb
-󰃭 calendar
-󰄨 system-monitor
-󰣖 services"
+󰃭 calendar (chroncal)
+󰄨 system-monitor (btm)
+󰣖 services (systemctl-tui)
+󰘨 matrix (iamb)
+󰖟 browser (qutebrowser)"
 power_items="󰤄 suspend
 󰐥 poweroff
 󰜉 reboot
@@ -215,7 +219,7 @@ for item in poweroff reboot firmware-setup logout lock suspend; do
     run_menu "$item" yes
     assert_eq "settings menu, typed $item: no action" "" "$(actions)"
 done
-for item in bluetooth wifi audio disks power-profile do-not-disturb calendar system-monitor services; do
+for item in bluetooth wifi audio disks power-profile do-not-disturb calendar system-monitor services matrix browser; do
     reset_state
     run_power_menu "$item" performance
     wait_for_actions
@@ -409,13 +413,26 @@ run_menu services
 wait_for_actions
 assert_eq "services: systemctl-tui in a floating terminal" "alacritty --class floating-tui -e systemctl-tui" "$(actions)"
 
+# The user wants iamb in the same floating terminal as the other terminal programs.
+reset_state
+run_menu matrix
+wait_for_actions
+assert_eq "matrix: iamb in a floating terminal" "alacritty --class floating-tui -e iamb" "$(actions)"
+
+# qutebrowser has its own window, so it needs no terminal. Without arguments, a
+# running instance opens a new window.
+reset_state
+run_menu browser
+wait_for_actions
+assert_eq "browser: qutebrowser without arguments" "qutebrowser" "$(actions)"
+
 # A confirmation is only for the items that end the session.
 for item in lock suspend; do
     reset_state
     run_power_menu "$item"
     assert_eq "$item: no confirmation" "1" "$(fuzzel_calls | wc -l)"
 done
-for item in bluetooth wifi audio disks do-not-disturb calendar system-monitor services; do
+for item in bluetooth wifi audio disks do-not-disturb calendar system-monitor services matrix browser; do
     reset_state
     run_menu "$item"
     wait_for_actions
