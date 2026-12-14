@@ -1,10 +1,11 @@
 #!/bin/bash
 # Names the focused Niri workspace (an empty name removes the name), or focuses one
-# from a list of all workspaces, through fuzzel.
+# from a list of all workspaces, through fuzzel. The move-column mode moves the focused
+# column to a workspace from the same list.
 # A second call while fuzzel is open closes it.
 # The watch mode unnames a named workspace with no windows, so niri removes it as
 # it removes an unnamed one. The active workspace of each output is kept, as niri keeps it.
-# It also closes the focus list when the focus moves to another workspace, because
+# It also closes the workspace list when the focus moves to another workspace, because
 # the list opens on the workspace that had the focus.
 # A name locks the windows that are on the workspace at that moment. The move-window mode
 # runs a move bind only when it takes no locked window off its workspace. For moves
@@ -12,9 +13,8 @@
 # The toggle-lock mode locks or frees the focused window, and the close-window mode does not
 # close a locked window. No mark shows a lock, so the window-info mode tells it, with the
 # workspace and the layout of the window.
-# A group is the text of a name before the first ":". Groups act as virtual monitors on
-# one output: the group mode moves a group to the top and focuses its last focused
-# workspace.
+# A group is the text of a name before the first ":". A rename into a group moves the
+# workspace after the last workspace of the group on its output.
 
 set -u
 
@@ -22,7 +22,6 @@ picker_file=$XDG_RUNTIME_DIR/workspace-picker
 # Window ids start again with each niri instance, so each instance has its own list.
 niri_instance=${NIRI_SOCKET##*/}
 lock_file=$XDG_RUNTIME_DIR/workspace-locks-${niri_instance%.sock}
-group_file=$XDG_RUNTIME_DIR/workspace-groups-${niri_instance%.sock}
 
 # shellcheck disable=SC2016
 group_jq='
@@ -102,44 +101,8 @@ join_group() {
     niri msg action move-workspace-to-index "$target"
 }
 
-# With empty-workspace-above-first, a workspace moved to index 1 goes below a new empty
-# one, and niri moves the focus away. So the group starts below the empty workspace.
-select_group() {
-    local workspaces groups selection last base position=0 name target
-    workspaces=$(niri msg -j workspaces)
-    groups=$(jq -r "$group_jq"'focused_output as $output
-        | map(select(.output == $output)) | sort_by(.idx)[] | .name // "" | group' <<< "$workspaces" |
-        awk '!seen[$0]++')
-    selection=$(fuzzel --dmenu --prompt "Group: " --no-sort <<< "$groups")
-    [[ -n $selection ]] || exit 0
-    if ! grep -qxF -- "$selection" <<< "$groups"; then
-        report "No group \"$selection\""
-        exit 1
-    fi
-    base=$(jq "$group_jq"'focused_output as $output | map(select(.output == $output)) | min_by(.idx)
-        | if .name == null and .active_window_id == null then 2 else 1 end' <<< "$workspaces")
-    while IFS= read -r name; do
-        niri msg action move-workspace-to-index "--reference=$name" $((base + position))
-        position=$((position + 1))
-    done < <(jq -r --arg group "$selection" "$group_jq"'members($group)[].name' <<< "$workspaces")
-    last=$(jq --arg group "$selection" '.[$group]' "$group_file" 2>/dev/null) || last=null
-    target=$(jq -r --arg group "$selection" --argjson last "$last" "$group_jq"'
-        members($group) | (map(select(.id == $last)) + .)[0].name' <<< "$workspaces")
-    niri msg action focus-workspace -- "$target"
-}
-
-remember_group_focus() {
-    local id group
-    IFS=$'\t' read -r id group <<< "$(niri msg -j workspaces |
-        jq -r "$group_jq"'.[] | select(.is_focused) | "\(.id)\t\(.name // "" | group)"')"
-    [[ -n $group ]] || return
-    { cat "$group_file" 2>/dev/null || echo '{}'; } |
-        jq -c --arg group "$group" --argjson id "$id" '.[$group] = $id' > "$group_file.new" &&
-        mv "$group_file.new" "$group_file"
-}
-
-focus() {
-    local workspaces sorted lines focused ids selection
+select_workspace() {
+    local prompt=$1 workspaces sorted lines focused ids selection
     workspaces=$(niri msg -j workspaces)
     sorted='sort_by(.output, .idx)'
     lines=$(jq -r '
@@ -151,16 +114,35 @@ focus() {
         ' <<< "$workspaces")
     focused=$(jq -r "$sorted"' | map(.is_focused) | index(true) // 0' <<< "$workspaces")
     echo $$ > "$picker_file"
-    selection=$(fuzzel --dmenu --prompt "Workspace: " --no-sort "--select-index=$focused" \
+    selection=$(fuzzel --dmenu --prompt "$prompt" --no-sort "--select-index=$focused" \
         --with-nth 2 --accept-nth 1 <<< "$lines")
     rm -f "$picker_file"
-    [[ -n $selection ]] || exit 0
+    [[ -n $selection ]] || return 0
     ids=$(cut -f1 <<< "$lines")
     if ! grep -qxF -- "$selection" <<< "$ids"; then
         report "No workspace \"$selection\""
-        exit 1
+        return 1
     fi
-    printf '{"Action":{"FocusWorkspace":{"reference":{"Id":%s}}}}\n' "$selection" |
+    echo "$selection"
+}
+
+focus() {
+    local workspace
+    workspace=$(select_workspace "Workspace: ") || exit
+    [[ -n $workspace ]] || exit 0
+    printf '{"Action":{"FocusWorkspace":{"reference":{"Id":%s}}}}\n' "$workspace" |
+        socat - UNIX-CONNECT:"$NIRI_SOCKET" > /dev/null
+}
+
+# Niri moves nothing to the workspace that has the column, so a locked window
+# there is no reason for a notice.
+move_column() {
+    local workspace focused
+    workspace=$(select_workspace "Move column to: ") || exit
+    focused=$(niri msg -j workspaces | jq '.[] | select(.is_focused) | .id')
+    [[ -n $workspace && $workspace != "$focused" ]] || exit 0
+    move_takes_locked_window move-column-to-workspace && exit 0
+    printf '{"Action":{"MoveColumnToWorkspace":{"reference":{"Id":%s},"focus":true}}}\n' "$workspace" |
         socat - UNIX-CONNECT:"$NIRI_SOCKET" > /dev/null
 }
 
@@ -210,8 +192,22 @@ leaving_windows='
       else $column end
     | .[].id'
 
+move_takes_locked_window() {
+    local active window locked_workspace
+    active=$(active_window)
+    [[ -n $active ]] || return 1
+    for window in $(niri msg -j windows |
+        jq -r --arg action "$1" --argjson active "$active" "$leaving_windows"); do
+        if locked_workspace=$(lock_workspace_of "$window"); then
+            report "Window locked to workspace \"$(workspace_label "$locked_workspace")\""
+            return 0
+        fi
+    done
+    return 1
+}
+
 move_window() {
-    local action=${1:-} active window locked_workspace
+    local action=${1:-}
     case $action in
         move-window-up-or-to-workspace-up|move-window-down-or-to-workspace-down) ;;
         move-column-to-workspace-up|move-column-to-workspace-down|move-column-to-workspace) ;;
@@ -220,15 +216,7 @@ move_window() {
             exit 2
             ;;
     esac
-    active=$(active_window)
-    [[ -n $active ]] || { niri msg action "$@"; exit; }
-    for window in $(niri msg -j windows |
-        jq -r --arg action "$action" --argjson active "$active" "$leaving_windows"); do
-        if locked_workspace=$(lock_workspace_of "$window"); then
-            report "Window locked to workspace \"$(workspace_label "$locked_workspace")\""
-            exit 0
-        fi
-    done
+    move_takes_locked_window "$action" && exit 0
     niri msg action "$@"
 }
 
@@ -306,9 +294,8 @@ watch() {
         else keys[0] end' |
     while read -r event window workspace; do
         case $event in
-            WorkspaceFocused) close_picker; unname_empty; remember_group_focus ;;
-            WorkspacesChanged) unname_empty; remember_group_focus ;;
-            WorkspaceActivated|WorkspaceActiveWindowChanged) unname_empty ;;
+            WorkspaceFocused) close_picker; unname_empty ;;
+            WorkspacesChanged|WorkspaceActivated|WorkspaceActiveWindowChanged) unname_empty ;;
             WindowOpenedOrChanged) keep_locked "$window" "$workspace" ;;
             WindowClosed) unlock_window "$window" ;;
         esac
@@ -316,10 +303,10 @@ watch() {
 }
 
 case ${1:-} in
-    set-name|focus|group) pkill -x fuzzel && exit 0 ;;
+    set-name|focus|move-column) pkill -x fuzzel && exit 0 ;;
     watch|move-window|toggle-lock|close-window|window-info) ;;
     *)
-        echo "usage: workspace set-name|focus|group|watch|toggle-lock|close-window|window-info|move-window ACTION [WORKSPACE]" >&2
+        echo "usage: workspace set-name|focus|move-column|watch|toggle-lock|close-window|window-info|move-window ACTION [WORKSPACE]" >&2
         exit 2
         ;;
 esac
@@ -327,7 +314,7 @@ esac
 case $1 in
     set-name) set_name ;;
     focus) focus ;;
-    group) select_group ;;
+    move-column) move_column ;;
     watch) watch ;;
     move-window) move_window "${@:2}" ;;
     toggle-lock) toggle_lock ;;

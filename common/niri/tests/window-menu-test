@@ -1,0 +1,218 @@
+#!/bin/bash
+# Checks scripts/window-menu against stub `niri`, `fuzzel`, `pkill` and `notify-send`,
+# without a running desktop. Mod+Shift+D lists the windows of all workspaces, most
+# recently focused first, and Enter focuses the selected one. The list selects the
+# previous window, so Enter alone goes back to it, as Alt+Tab does. The stub fuzzel
+# acts as fuzzel 1.15 does: --index prints the index in the input list, Enter on text
+# that matches no line prints -1 without --only-match, and an index out of range for
+# --select-index is an error.
+
+set -u
+
+repo_dir=$(cd "$(dirname "$0")/.." && pwd)
+window_menu=${WINDOW_MENU:-$repo_dir/scripts/window-menu}
+
+work_dir=$(mktemp -d)
+trap 'rm -rf "$work_dir"' EXIT
+
+mkdir -p "$work_dir/bin" "$work_dir/data/applications" "$work_dir/home-data/applications"
+export PATH=$work_dir/bin:$PATH
+export XDG_DATA_HOME=$work_dir/home-data
+export XDG_DATA_DIRS=$work_dir/data
+export STUB_NIRI_LOG=$work_dir/niri.log
+export STUB_NOTIFY_LOG=$work_dir/notify.log
+export STUB_FUZZEL_ARGS=$work_dir/fuzzel-args
+export STUB_FUZZEL_INPUT=$work_dir/fuzzel-input
+export STUB_WINDOWS=$work_dir/windows.json
+export STUB_WORKSPACES=$work_dir/workspaces.json
+
+cat > "$work_dir/bin/niri" <<'STUB'
+#!/bin/bash
+if [[ $1 == msg && $2 == -j && $3 == windows ]]; then
+    cat "$STUB_WINDOWS"
+    exit 0
+fi
+if [[ $1 == msg && $2 == -j && $3 == workspaces ]]; then
+    cat "$STUB_WORKSPACES"
+    exit 0
+fi
+echo "niri $*" >> "$STUB_NIRI_LOG"
+STUB
+
+# STUB_ANSWER is the text of the line that the user selects. Empty or unset is Escape.
+cat > "$work_dir/bin/fuzzel" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$@" > "$STUB_FUZZEL_ARGS"
+cat > "$STUB_FUZZEL_INPUT"
+[[ -n ${STUB_ANSWER:-} ]] || exit 2
+mapfile -t texts < <(tr '\0' '\t' < "$STUB_FUZZEL_INPUT" | cut -f1)
+for arg; do
+    if [[ $arg == --select-index=* && ${arg#*=} -ge ${#texts[@]} ]]; then
+        echo "err: main.c:713: couldn't select entry at index ${arg#*=}" >&2
+        exit 1
+    fi
+done
+for index in "${!texts[@]}"; do
+    if [[ ${texts[index]} == "$STUB_ANSWER" ]]; then
+        echo "$index"
+        exit 0
+    fi
+done
+[[ " $* " == *" --only-match "* ]] && exit 2
+echo -1
+STUB
+
+cat > "$work_dir/bin/pkill" <<'STUB'
+#!/bin/bash
+[[ ${STUB_FUZZEL_RUNNING:-0} == 1 ]]
+STUB
+
+cat > "$work_dir/bin/notify-send" <<'STUB'
+#!/bin/bash
+echo "notify-send $*" >> "$STUB_NOTIFY_LOG"
+STUB
+chmod +x "$work_dir/bin/"*
+
+# The app id of qutebrowser is not an icon name, so the icon comes from its desktop file.
+# A desktop file in XDG_DATA_HOME replaces the one of the system.
+printf '[Desktop Entry]\nName=qutebrowser\nIcon=qutebrowser\n' \
+    > "$work_dir/data/applications/org.qutebrowser.qutebrowser.desktop"
+printf '[Desktop Entry]\nName=Firefox\nIcon=firefox\n' > "$work_dir/data/applications/firefox.desktop"
+printf '[Desktop Entry]\nName=Firefox\nIcon=firefox-user\n' \
+    > "$work_dir/home-data/applications/firefox.desktop"
+
+# Window 13 was never focused: niri gives it no focus timestamp. Window 14 has no app
+# id, no title and no workspace. The title of window 12 has a tab and a newline.
+write_windows() {
+    cat > "$STUB_WINDOWS" <<'DATA'
+[{"id":10,"app_id":"Alacritty","title":"shell","workspace_id":1,"focus_timestamp":{"secs":300,"nanos":5}},
+ {"id":11,"app_id":"firefox","title":"docs","workspace_id":2,"focus_timestamp":{"secs":500,"nanos":0}},
+ {"id":12,"app_id":"org.qutebrowser.qutebrowser","title":"mail\tinbox\nnew","workspace_id":3,
+  "focus_timestamp":{"secs":300,"nanos":9}},
+ {"id":13,"app_id":"Alacritty","title":"build","workspace_id":2,"focus_timestamp":null},
+ {"id":14,"app_id":null,"title":null,"workspace_id":null,"focus_timestamp":{"secs":100,"nanos":0}}]
+DATA
+}
+
+write_workspaces() {
+    local focused=$1 output_of_chat=$2
+    jq --argjson focused "$focused" --arg output "$output_of_chat" \
+        'map(.is_focused = (.id == $focused) | if .id == 3 then .output = $output end)' > "$STUB_WORKSPACES" <<'DATA'
+[{"id":1,"idx":1,"name":"dev","output":"DP-1","active_window_id":10},
+ {"id":2,"idx":2,"name":null,"output":"DP-1","active_window_id":11},
+ {"id":3,"idx":3,"name":"chat","output":"DP-1","active_window_id":12},
+ {"id":4,"idx":4,"name":null,"output":"DP-1","active_window_id":null}]
+DATA
+}
+
+reset_state() {
+    rm -f "$STUB_NIRI_LOG" "$STUB_NOTIFY_LOG" "$STUB_FUZZEL_ARGS" "$STUB_FUZZEL_INPUT"
+    unset STUB_ANSWER STUB_FUZZEL_RUNNING
+    write_windows
+    write_workspaces 2 DP-1
+}
+
+failures=0
+
+assert_eq() {
+    local name=$1 expected=$2 actual=$3
+    if [[ $expected == "$actual" ]]; then
+        echo "ok   $name"
+    else
+        echo "FAIL $name"
+        echo "  expected: $(printf '%q' "$expected")"
+        echo "  actual:   $(printf '%q' "$actual")"
+        failures=$((failures + 1))
+    fi
+}
+
+assert_no_niri_action() {
+    assert_eq "$1: no niri action" "" "$(cat "$STUB_NIRI_LOG" 2>/dev/null)"
+}
+
+# cat -v shows the NUL byte as ^@ and the unit separator as ^_.
+fuzzel_input() {
+    cat -v "$STUB_FUZZEL_INPUT"
+}
+
+selected_index() {
+    sed -n 's/^--select-index=//p' "$STUB_FUZZEL_ARGS"
+}
+
+# The most recently focused window comes first, and a window that was never focused
+# comes last. A line shows the workspace name, or its index, and the title. Each line
+# names the icons that fuzzel tries in turn. A newline in a title must not make a
+# second line, because the line number selects the window.
+reset_state
+"$window_menu"
+assert_eq "list: lines in recent focus order" \
+    "[2] docs^@icon^_firefox-user,firefox
+[chat] mail inbox new^@icon^_qutebrowser,org.qutebrowser.qutebrowser
+[dev] shell^@icon^_Alacritty
+^@icon^_
+[2] build^@icon^_Alacritty" \
+    "$(fuzzel_input)"
+assert_no_niri_action "list: Escape"
+
+# Window 11 has the focus, so the list selects window 12, the previous one.
+assert_eq "list: previous window selected" "1" "$(selected_index)"
+
+# Each output counts its workspace indexes from 1, so with more than one output a line
+# also names the output.
+reset_state
+write_workspaces 2 HDMI-A-1
+"$window_menu"
+assert_eq "list: two outputs" \
+    "[2 on DP-1] docs^@icon^_firefox-user,firefox
+[chat on HDMI-A-1] mail inbox new^@icon^_qutebrowser,org.qutebrowser.qutebrowser
+[dev on DP-1] shell^@icon^_Alacritty
+^@icon^_
+[2 on DP-1] build^@icon^_Alacritty" \
+    "$(fuzzel_input)"
+
+# The focused workspace has no window. The first window is then the last focused
+# window on another workspace, and Enter alone goes back to it.
+reset_state
+write_workspaces 4 DP-1
+STUB_ANSWER="[2] docs" "$window_menu"
+assert_eq "empty workspace: first window selected" "0" "$(selected_index)"
+assert_eq "empty workspace: focus" "niri msg action focus-window --id 11" "$(cat "$STUB_NIRI_LOG")"
+
+# Enter focuses the selected window and does nothing more, also not with the overview.
+# The window after the title with a newline proves that each window is one line.
+reset_state
+STUB_ANSWER="[dev] shell" "$window_menu"
+assert_eq "select: focus by id" "niri msg action focus-window --id 10" "$(cat "$STUB_NIRI_LOG")"
+
+# fuzzel prints -1 for text that matches no line, and window -1 is the last window
+# for bash. The text must focus no window.
+reset_state
+STUB_ANSWER="no such window" "$window_menu"
+assert_no_niri_action "no match"
+
+# With only the focused window there is no previous window. An index out of range
+# stops fuzzel.
+reset_state
+jq 'map(select(.id == 11))' "$STUB_WINDOWS" > "$STUB_WINDOWS.new" && mv "$STUB_WINDOWS.new" "$STUB_WINDOWS"
+STUB_ANSWER="[2] docs" "$window_menu"
+assert_eq "one window: focus" "niri msg action focus-window --id 11" "$(cat "$STUB_NIRI_LOG")"
+
+# There is no bar, so a notification tells that the key works but there is no window.
+reset_state
+echo '[]' > "$STUB_WINDOWS"
+"$window_menu"
+assert_eq "no window: fuzzel not opened" "" "$(cat "$STUB_FUZZEL_ARGS" 2>/dev/null)"
+assert_eq "no window: notification" "notify-send --app-name window-menu No open windows" \
+    "$(cat "$STUB_NOTIFY_LOG" 2>/dev/null)"
+
+# A second press of the key closes the open fuzzel, as the other menus do.
+reset_state
+STUB_FUZZEL_RUNNING=1 STUB_ANSWER="[dev] shell" "$window_menu"
+assert_eq "second press: fuzzel not opened" "" "$(cat "$STUB_FUZZEL_ARGS" 2>/dev/null)"
+assert_no_niri_action "second press"
+
+if [[ $failures -gt 0 ]]; then
+    echo "$failures failure(s)"
+    exit 1
+fi
+echo "all tests passed"

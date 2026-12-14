@@ -1,0 +1,46 @@
+#!/bin/bash
+# Focuses a window from a fuzzel list of the windows of all workspaces, most recently
+# focused first. A second call while fuzzel is open closes it.
+
+set -u
+
+pkill -x fuzzel && exit 0
+
+# The app id is not always an icon name. fuzzel shows the first icon of the list that it finds.
+icon_names() {
+    local app_id=$1 data_dirs dir icon=""
+    IFS=: read -ra data_dirs <<< "${XDG_DATA_HOME:-$HOME/.local/share}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    for dir in "${data_dirs[@]}"; do
+        icon=$(grep -m 1 '^Icon=' "$dir/applications/$app_id.desktop" 2>/dev/null | cut -d= -f2-)
+        [[ -n $icon ]] && break
+    done
+    echo "${icon:+$icon,}$app_id"
+}
+
+# A title is one line of the list, because the line number selects the window.
+menu=$(jq -n -c --argjson windows "$(niri msg -j windows)" --argjson workspaces "$(niri msg -j workspaces)" '
+    def one_line: gsub("\\s+"; " ");
+    ($workspaces | INDEX(.id)) as $workspace_by_id
+    | ($workspaces | map(.output) | unique | length > 1) as $many_outputs
+    | ($workspaces | map(select(.is_focused))[0].active_window_id) as $active
+    | def place: $workspace_by_id["\(.workspace_id)"]
+        | if . == null then ""
+          elif $many_outputs then "[\(.name // .idx) on \(.output)] "
+          else "[\(.name // .idx)] " end;
+    ($windows | sort_by(.focus_timestamp | [.secs, .nanos]) | reverse) as $sorted
+    | {selected: (if ($sorted | length) > 1 and $sorted[0].id == $active then 1 else 0 end),
+       lines: $sorted | map({id, app_id: (.app_id // "" | one_line), text: (place + (.title // "") | one_line)})}')
+
+if [[ $(jq '.lines | length' <<< "$menu") == 0 ]]; then
+    notify-send --app-name window-menu "No open windows"
+    exit 0
+fi
+
+# Without --only-match, fuzzel prints -1 for text that matches no line.
+index=$(jq -r '.lines[] | .app_id, .text' <<< "$menu" |
+    while IFS= read -r app_id && IFS= read -r text; do
+        printf '%s\0icon\x1f%s\n' "$text" "$(icon_names "$app_id")"
+    done |
+    fuzzel --dmenu --only-match --index --no-sort --prompt "Window: " \
+        "--select-index=$(jq '.selected' <<< "$menu")") || exit 0
+niri msg action focus-window --id "$(jq ".lines[$index].id" <<< "$menu")"

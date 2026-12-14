@@ -436,9 +436,10 @@ binds {
     Mod+M hotkey-overlay-title="Settings menu" { spawn "~/.config/niri/scripts/menu"; }
     Mod+P hotkey-overlay-title="Power menu" { spawn "~/.config/niri/scripts/menu" "power"; }
     Mod+D hotkey-overlay-title="Run fuzzel" { spawn "~/.config/niri/scripts/app-menu"; }
+    Mod+Shift+D hotkey-overlay-title="Focus a window from a list" { spawn "~/.config/niri/scripts/window-menu"; }
     Mod+W hotkey-overlay-title="Focus workspace by name" { spawn "~/.config/niri/scripts/workspace" "focus"; }
     Mod+Shift+W hotkey-overlay-title="Set workspace name" { spawn "~/.config/niri/scripts/workspace" "set-name"; }
-    Mod+G hotkey-overlay-title="Select a workspace group" { spawn "~/.config/niri/scripts/workspace" "group"; }
+    Mod+Ctrl+W hotkey-overlay-title="Move the column to a workspace from a list" { spawn "~/.config/niri/scripts/workspace" "move-column"; }
     Mod+Shift+L hotkey-overlay-title="Toggle the lock of the focused window" { spawn "~/.config/niri/scripts/workspace" "toggle-lock"; }
     Mod+T hotkey-overlay-title="Run a terminal application" { spawn "~/.config/niri/scripts/app-menu" "1"; }
     Mod+B hotkey-overlay-title="Run firefox" { spawn "firefox"; }
