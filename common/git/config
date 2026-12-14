@@ -40,7 +40,7 @@ copy = clone --depth 1
 root = rev-parse --show-toplevel
 # Utilities
 co = "!git branch | fzf | tr -d ' *' | xargs git checkout"
-prune-gone = "!git branch -vv | grep ': gone' | awk '{print $1}' | xargs -r git branch -D"
+prune-gone = "!git for-each-ref --format='%(if:equals=[gone])%(upstream:track)%(then)%(refname:short)%(end)' refs/heads | xargs -r git branch -D"
 # Terse aliasas
 g = graph
 s = status -s
