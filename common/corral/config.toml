@@ -1,12 +1,14 @@
 homes = "/home/davxy/.local/share/corral/homes"
 default_user = "corral"
 network = "private"
-hide = [ "/mnt" ]
+hide = [ "/mnt", "/etc/ssh/ssh_config.d" ]
 shell = "/usr/bin/bash"
+background = "#402120"
 
 [users.corral]
 env = [ "GH_TOKEN=$(pass api/github)" ]
 mounts = [ "~/develop/agents:~/agents:ro" ]
+background = "#322935"
 
 [users.torrent]
 vpn = "~/.wireguard/torrent.conf"
