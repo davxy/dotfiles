@@ -8,6 +8,9 @@
 # - bat
 # - yazi
 
+# Before the interactive check: niri-session imports the PATH of a non-interactive login shell.
+fish_add_path --path "$HOME/bin" "$HOME/.local/bin" "$HOME/.cargo/bin"
+
 if not status is-interactive
     return
 end
@@ -29,9 +32,6 @@ touch $SKIM_HISTORY
 #############################################
 # Exports
 #############################################
-
-# Path
-set -xp PATH "$HOME/bin" "$HOME/.local/bin" "$HOME/.cargo/bin"
 
 # Default editor
 # This should be done before zellij setup to make scrollback edit work.
@@ -235,6 +235,11 @@ function y
         builtin cd -- "$cwd"
     end
     rm -f -- "$tmp"
+end
+
+function wt
+    set -l dir (git worktree list | fzf --exit-0 --accept-nth 1)
+    and cd $dir
 end
 
 function _pip_activate
